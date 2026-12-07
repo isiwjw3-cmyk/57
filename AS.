@@ -1,0 +1,489 @@
+-- =========================================================================
+-- AS. | สคริปต์ฟาร์มสัตว์ / โยนอาหาร (+20) / อัพเกรดบาร์ / โหนบาร์ (ภาษาไทย)
+-- =========================================================================
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local VirtualUser = game:GetService("VirtualUser")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+
+local LocalPlayer = Players.LocalPlayer
+while not LocalPlayer do
+    task.wait()
+    LocalPlayer = Players.LocalPlayer
+end
+
+local Config = {
+    AutoFeed = false,       -- โยนอาหารอัตโนมัติ (บินไปจุดโยนอัตโนมัติ + กดตอนถึง +20)
+    AutoUpgradeBar = false, -- อัพเกรดบาร์อัตโนมัติ (เงินครบค่อยอัพ)
+    AutoSwingBar = false,   -- โหนบาร์อัตโนมัติ (วาร์ปไปตรงกลางบาร์ทันที)
+    FlySpeed = 320,
+    GuiOpen = true
+}
+
+local function GetHRP()
+    local char = LocalPlayer.Character
+    return char and char:FindFirstChild("HumanoidRootPart")
+end
+
+-- ทะลุสิ่งกีดขวางระหว่างบินหรือวาร์ป
+RunService.Stepped:Connect(function()
+    if Config.AutoFeed or Config.AutoSwingBar then
+        local char = LocalPlayer.Character
+        if char then
+            for _, part in ipairs(char:GetDescendants()) do
+                if part:IsA("BasePart") and part.CanCollide then
+                    part.CanCollide = false
+                end
+            end
+        end
+    end
+end)
+
+-- -------------------------------------------------------------------------
+-- 1. ฟังก์ชันโยนอาหารอัตโนมัติ: ค้นหาจุดโยนอัตโนมัติ -> บินไป -> รอข้อความ "+20" ค่อยกด
+-- -------------------------------------------------------------------------
+local function FindAutoFeedPoint()
+    local bestPos = nil
+    local bestDist = math.huge
+    local hrp = GetHRP()
+    local myPos = hrp and hrp.Position or Vector3.new(0, 0, 0)
+
+    pcall(function()
+        for _, obj in ipairs(workspace:GetDescendants()) do
+            local n = string.lower(obj.Name)
+            if string.find(n, "feed") or string.find(n, "throw") or string.find(n, "food") or string.find(n, "bowl") or string.find(n, "petzone") or string.find(n, "trough") then
+                local pos = nil
+                if obj:IsA("BasePart") then
+                    pos = obj.Position + Vector3.new(0, 3, 0)
+                elseif obj:IsA("Model") then
+                    local cf = obj:GetBoundingBox()
+                    pos = cf.Position + Vector3.new(0, 3, 0)
+                end
+
+                if pos then
+                    local d = (myPos - pos).Magnitude
+                    if d < bestDist then
+                        bestDist = d
+                        bestPos = pos
+                    end
+                end
+            end
+        end
+    end)
+
+    return bestPos
+end
+
+local function FlyToPosition(targetPos)
+    local hrp = GetHRP()
+    if not hrp or not targetPos then return end
+
+    local startTick = tick()
+    while Config.AutoFeed and hrp.Parent do
+        local cur = hrp.Position
+        local diff = targetPos - cur
+        local dist = diff.Magnitude
+
+        if dist <= 5 then
+            hrp.CFrame = CFrame.new(targetPos)
+            break
+        end
+
+        local dt = RunService.RenderStepped:Wait()
+        local step = math.min(dist, Config.FlySpeed * dt)
+        hrp.CFrame = CFrame.new(cur + diff.Unit * step)
+
+        if tick() - startTick > 10 then
+            hrp.CFrame = CFrame.new(targetPos)
+            break
+        end
+    end
+end
+
+-- เช็กข้อความ "+20" ทั้งบนหน้าจอ PlayerGui และ BillboardGui ในแมพ
+local function IsPlus20Reached()
+    local found = false
+
+    pcall(function()
+        local pGui = LocalPlayer:FindFirstChild("PlayerGui")
+        if pGui then
+            for _, lbl in ipairs(pGui:GetDescendants()) do
+                if lbl:IsA("TextLabel") or lbl:IsA("TextButton") then
+                    if lbl.Visible and string.find(lbl.Text, "+20", 1, true) then
+                        found = true
+                        return
+                    end
+                end
+            end
+        end
+    end)
+
+    if found then return true end
+
+    pcall(function()
+        for _, obj in ipairs(workspace:GetDescendants()) do
+            if obj:IsA("TextLabel") and obj.Visible then
+                if string.find(obj.Text, "+20", 1, true) then
+                    found = true
+                    return
+                end
+            end
+        end
+    end)
+
+    return found
+end
+
+local function ExecuteThrowFood()
+    -- 1. กดใช้งานอาหารที่ถือในมือ
+    pcall(function()
+        local char = LocalPlayer.Character
+        local tool = char and char:FindFirstChildOfClass("Tool")
+        if tool then
+            tool:Activate()
+        end
+    end)
+
+    -- 2. จำลองการแตะ/คลิกหน้าจอทันที
+    pcall(function()
+        VirtualUser:CaptureController()
+        VirtualUser:ClickButton1(Vector2.new(640, 360))
+    end)
+    pcall(function()
+        VirtualInputManager:SendMouseButtonEvent(640, 360, 0, true, game, 1)
+        task.wait(0.03)
+        VirtualInputManager:SendMouseButtonEvent(640, 360, 0, false, game, 1)
+    end)
+
+    -- 3. ยิง Remote ที่เกี่ยวกับการโยน/ให้อาหาร
+    pcall(function()
+        for _, rem in ipairs(ReplicatedStorage:GetDescendants()) do
+            if rem:IsA("RemoteEvent") then
+                local n = string.lower(rem.Name)
+                if string.find(n, "feed") or string.find(n, "throw") or string.find(n, "food") then
+                    rem:FireServer()
+                end
+            end
+        end
+    end)
+end
+
+task.spawn(function()
+    while task.wait(0.03) do
+        if Config.AutoFeed then
+            pcall(function()
+                -- บินไปยังจุดโยนอาหารอัตโนมัติ (ไม่ต้องบันทึกจุด)
+                local targetPoint = FindAutoFeedPoint()
+                local hrp = GetHRP()
+                if targetPoint and hrp and (hrp.Position - targetPoint).Magnitude > 8 then
+                    FlyToPosition(targetPoint)
+                end
+
+                -- พอหลอด/ตัวเลขวิ่งถึงคำว่า "+20" ให้กดโยนทันที
+                if IsPlus20Reached() then
+                    ExecuteThrowFood()
+                    task.wait(0.35)
+                end
+            end)
+        end
+    end
+end)
+
+-- -------------------------------------------------------------------------
+-- 2. ฟังก์ชันอัพเกรดบาร์อัตโนมัติ (เงินครบค่อยอัพ / เงินไม่ครบข้าม)
+-- -------------------------------------------------------------------------
+local function GetCurrentMoney()
+    local cash = 0
+    pcall(function()
+        local leaderstats = LocalPlayer:FindFirstChild("leaderstats")
+        if leaderstats then
+            for _, v in ipairs(leaderstats:GetChildren()) do
+                if v:IsA("IntValue") or v:IsA("NumberValue") then
+                    cash = tonumber(v.Value) or 0
+                    break
+                end
+            end
+        end
+        if cash == 0 then
+            local data = LocalPlayer:FindFirstChild("Data")
+            if data then
+                for _, v in ipairs(data:GetChildren()) do
+                    if v:IsA("IntValue") or v:IsA("NumberValue") then
+                        local n = string.lower(v.Name)
+                        if string.find(n, "money") or string.find(n, "cash") or string.find(n, "coin") or string.find(n, "gold") then
+                            cash = tonumber(v.Value) or 0
+                            break
+                        end
+                    end
+                end
+            end
+        end
+    end)
+    return cash
+end
+
+local function ExtractPrice(str)
+    if type(str) ~= "string" then return nil end
+    local clean = string.gsub(str, "[,%s]", "")
+    local num = string.match(clean, "(%d+)")
+    return num and tonumber(num) or nil
+end
+
+local function RunAutoUpgradeBars()
+    local myMoney = GetCurrentMoney()
+    local pGui = LocalPlayer:FindFirstChild("PlayerGui")
+    if not pGui then return end
+
+    for _, obj in ipairs(pGui:GetDescendants()) do
+        if obj:IsA("Frame") or obj:IsA("ImageLabel") then
+            local n = string.lower(obj.Name)
+            if string.find(n, "upgrade") and string.find(n, "bar") then
+                local cost = nil
+                local upgradeBtn = nil
+
+                for _, child in ipairs(obj:GetDescendants()) do
+                    if (child:IsA("TextButton") or child:IsA("ImageButton")) and child.Visible then
+                        upgradeBtn = child
+                    elseif child:IsA("TextLabel") and child.Visible then
+                        local low = string.lower(child.Text)
+                        if string.find(child.Text, "%$") or string.find(low, "cost") or string.find(low, "price") or string.find(low, "coin") or string.find(low, "cash") or string.find(low, "upgrade") then
+                            local val = ExtractPrice(child.Text)
+                            if val and val > 0 then
+                                cost = val
+                            end
+                        end
+                    end
+                end
+
+                -- เงินครบตามราคาถึงจะกดอัพเกรด ถ้าไม่ครบข้ามทันที
+                if cost and myMoney >= cost and upgradeBtn then
+                    pcall(function()
+                        if typeof(getconnections) == "function" then
+                            for _, conn in ipairs(getconnections(upgradeBtn.MouseButton1Click)) do
+                                conn:Fire()
+                            end
+                        end
+                        upgradeBtn:Activate()
+                    end)
+                    task.wait(0.15)
+                end
+            end
+        end
+    end
+end
+
+task.spawn(function()
+    while task.wait(0.35) do
+        if Config.AutoUpgradeBar then
+            pcall(RunAutoUpgradeBars)
+        end
+    end
+end)
+
+-- -------------------------------------------------------------------------
+-- 3. ฟังก์ชันโหนบาร์อัตโนมัติ (วาร์ปไปที่ตรงกลางบาร์ทันที)
+-- -------------------------------------------------------------------------
+local function FindCenterOfSwingBar()
+    local centerCF = nil
+    local bestDist = math.huge
+    local hrp = GetHRP()
+    local myPos = hrp and hrp.Position or Vector3.new(0, 0, 0)
+
+    pcall(function()
+        for _, obj in ipairs(workspace:GetDescendants()) do
+            local n = string.lower(obj.Name)
+            if string.find(n, "bar") or string.find(n, "swing") or string.find(n, "pullup") or string.find(n, "monkeybar") or string.find(n, "gym") then
+                local cf = nil
+                if obj:IsA("BasePart") and obj.Size.Magnitude >= 3 then
+                    cf = obj.CFrame
+                elseif obj:IsA("Model") then
+                    cf = obj:GetBoundingBox()
+                end
+
+                if cf then
+                    local d = (myPos - cf.Position).Magnitude
+                    if d < bestDist then
+                        bestDist = d
+                        centerCF = cf
+                    end
+                end
+            end
+        end
+    end)
+
+    return centerCF
+end
+
+task.spawn(function()
+    while task.wait(0.15) do
+        if Config.AutoSwingBar then
+            pcall(function()
+                local hrp = GetHRP()
+                local barCenter = FindCenterOfSwingBar()
+                if hrp and barCenter then
+                    -- วาร์ปไปที่ตรงกลางบาร์ทันที
+                    hrp.CFrame = barCenter
+                    hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+                end
+            end)
+        end
+    end
+end)
+
+-- -------------------------------------------------------------------------
+-- 4. หน้าต่างเมนูหลัก "AS." (ภาษาไทยทั้งหมด)
+-- -------------------------------------------------------------------------
+local function GetGuiParent()
+    local ok1, g = pcall(function() return gethui and gethui() end)
+    if ok1 and g then return g end
+    local ok2, c = pcall(function() return game:GetService("CoreGui") end)
+    if ok2 and c then return c end
+    return LocalPlayer:WaitForChild("PlayerGui", 15)
+end
+
+local function CreateThaiASGui()
+    local parent = GetGuiParent()
+    if not parent then return end
+
+    local old = parent:FindFirstChild("AS_Thai_Menu")
+    if old then pcall(function() old:Destroy() end) end
+
+    local screenGui = Instance.new("ScreenGui")
+    screenGui.Name = "AS_Thai_Menu"
+    screenGui.ResetOnSpawn = false
+    screenGui.IgnoreGuiInset = true
+    screenGui.Parent = parent
+
+    -- ปุ่มเปิด/ปิดหน้าต่างลอย
+    local toggleBtn = Instance.new("TextButton")
+    toggleBtn.Size = UDim2.new(0, 115, 0, 38)
+    toggleBtn.Position = UDim2.new(0, 15, 0.45, 0)
+    toggleBtn.BackgroundColor3 = Color3.fromRGB(20, 22, 30)
+    toggleBtn.TextColor3 = Color3.fromRGB(255, 210, 60)
+    toggleBtn.Font = Enum.Font.SourceSansBold
+    toggleBtn.TextSize = 18
+    toggleBtn.Text = "เปิด/ปิด AS."
+    toggleBtn.Active = true
+    toggleBtn.Draggable = true
+    toggleBtn.Parent = screenGui
+
+    local tCorner = Instance.new("UICorner")
+    tCorner.CornerRadius = UDim.new(0, 10)
+    tCorner.Parent = toggleBtn
+
+    -- หน้าต่างเมนู AS.
+    local main = Instance.new("Frame")
+    main.Size = UDim2.new(0, 360, 0, 235)
+    main.Position = UDim2.new(0.5, -180, 0.5, -117)
+    main.BackgroundColor3 = Color3.fromRGB(16, 18, 25)
+    main.Active = true
+    main.Draggable = true
+    main.Visible = Config.GuiOpen
+    main.Parent = screenGui
+
+    local mCorner = Instance.new("UICorner")
+    mCorner.CornerRadius = UDim.new(0, 12)
+    mCorner.Parent = main
+
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, -80, 0, 38)
+    title.Position = UDim2.new(0, 14, 0, 0)
+    title.BackgroundTransparency = 1
+    title.Text = "AS. เมนูหลัก"
+    title.TextColor3 = Color3.fromRGB(255, 215, 65)
+    title.Font = Enum.Font.SourceSansBold
+    title.TextSize = 21
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.Parent = main
+
+    local closeBtn = Instance.new("TextButton")
+    closeBtn.Size = UDim2.new(0, 56, 0, 28)
+    closeBtn.Position = UDim2.new(1, -66, 0, 5)
+    closeBtn.BackgroundColor3 = Color3.fromRGB(180, 45, 55)
+    closeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    closeBtn.Font = Enum.Font.SourceSansBold
+    closeBtn.TextSize = 16
+    closeBtn.Text = "ปิด"
+    closeBtn.Parent = main
+
+    local cCorner = Instance.new("UICorner")
+    cCorner.CornerRadius = UDim.new(0, 8)
+    cCorner.Parent = closeBtn
+
+    toggleBtn.MouseButton1Click:Connect(function()
+        Config.GuiOpen = not Config.GuiOpen
+        main.Visible = Config.GuiOpen
+    end)
+
+    closeBtn.MouseButton1Click:Connect(function()
+        Config.GuiOpen = false
+        main.Visible = false
+    end)
+
+    -- ปุ่ม 1: โยนอาหารอัตโนมัติ (บินไปจุดโยนอัตโนมัติ + กดเมื่อถึง +20)
+    local feedBtn = Instance.new("TextButton")
+    feedBtn.Size = UDim2.new(1, -24, 0, 46)
+    feedBtn.Position = UDim2.new(0, 12, 0, 48)
+    feedBtn.BackgroundColor3 = Color3.fromRGB(36, 40, 56)
+    feedBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    feedBtn.Font = Enum.Font.SourceSansBold
+    feedBtn.TextSize = 18
+    feedBtn.Text = "โยนอาหารอัตโนมัติ (+20) : ปิด"
+    feedBtn.Parent = main
+
+    local fCorner = Instance.new("UICorner")
+    fCorner.CornerRadius = UDim.new(0, 8)
+    fCorner.Parent = feedBtn
+
+    feedBtn.MouseButton1Click:Connect(function()
+        Config.AutoFeed = not Config.AutoFeed
+        feedBtn.Text = "โยนอาหารอัตโนมัติ (+20) : " .. (Config.AutoFeed and "เปิด" or "ปิด")
+        feedBtn.BackgroundColor3 = Config.AutoFeed and Color3.fromRGB(35, 135, 78) or Color3.fromRGB(36, 40, 56)
+    end)
+
+    -- ปุ่ม 2: อัพเกรดบาร์อัตโนมัติ (เงินครบค่อยอัพ)
+    local upgBtn = Instance.new("TextButton")
+    upgBtn.Size = UDim2.new(1, -24, 0, 46)
+    upgBtn.Position = UDim2.new(0, 12, 0, 104)
+    upgBtn.BackgroundColor3 = Color3.fromRGB(36, 40, 56)
+    upgBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    upgBtn.Font = Enum.Font.SourceSansBold
+    upgBtn.TextSize = 18
+    upgBtn.Text = "อัพเกรดบาร์อัตโนมัติ : ปิด"
+    upgBtn.Parent = main
+
+    local uCorner = Instance.new("UICorner")
+    uCorner.CornerRadius = UDim.new(0, 8)
+    uCorner.Parent = upgBtn
+
+    upgBtn.MouseButton1Click:Connect(function()
+        Config.AutoUpgradeBar = not Config.AutoUpgradeBar
+        upgBtn.Text = "อัพเกรดบาร์อัตโนมัติ : " .. (Config.AutoUpgradeBar and "เปิด" or "ปิด")
+        upgBtn.BackgroundColor3 = Config.AutoUpgradeBar and Color3.fromRGB(35, 135, 78) or Color3.fromRGB(36, 40, 56)
+    end)
+
+    -- ปุ่ม 3: โหนบาร์อัตโนมัติ (วาร์ปไปตรงกลางบาร์ทันที)
+    local swingBtn = Instance.new("TextButton")
+    swingBtn.Size = UDim2.new(1, -24, 0, 46)
+    swingBtn.Position = UDim2.new(0, 12, 0, 160)
+    swingBtn.BackgroundColor3 = Color3.fromRGB(36, 40, 56)
+    swingBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    swingBtn.Font = Enum.Font.SourceSansBold
+    swingBtn.TextSize = 18
+    swingBtn.Text = "โหนบาร์อัตโนมัติ : ปิด"
+    swingBtn.Parent = main
+
+    local sCorner = Instance.new("UICorner")
+    sCorner.CornerRadius = UDim.new(0, 8)
+    sCorner.Parent = swingBtn
+
+    swingBtn.MouseButton1Click:Connect(function()
+        Config.AutoSwingBar = not Config.AutoSwingBar
+        swingBtn.Text = "โหนบาร์อัตโนมัติ : " .. (Config.AutoSwingBar and "เปิด" or "ปิด")
+        swingBtn.BackgroundColor3 = Config.AutoSwingBar and Color3.fromRGB(35, 135, 78) or Color3.fromRGB(36, 40, 56)
+    end)
+end
+
+CreateThaiASGui()
